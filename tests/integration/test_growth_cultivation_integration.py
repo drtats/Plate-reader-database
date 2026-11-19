@@ -908,3 +908,60 @@ def provenance_count(repository: SqlPlateReaderRepository, plate_id: PlateId) ->
             "SELECT count(*) FROM provenance_events WHERE entity_id = ?", (plate_id,)
         ).fetchone()[0]
     )
+
+
+@pytest.mark.parametrize("pattern", [None, DEFAULT_CULTIVATION_PATTERN])
+def test_editor_normalized_strain_saves_reloads_and_exports(
+    repository: SqlPlateReaderRepository,
+    pattern: str | None,
+) -> None:
+    plate_id = import_run(repository)
+    with repository.transaction():
+        repository.update_well_layout(plate_id, [{"position": "A1", "strain": "ΔacrB MG 1-2"}])
+    before = required_snapshot(repository, plate_id)
+    saved = SaveGrowthCultivationsService(repository).execute(
+        ACTOR,
+        plate_id,
+        str(before.metadata["updated_at"]),
+        {"Team_Code": "ST", "CultivationSystemCode": "MP96A"},
+        (CultivationAssignment("A1", "10", pattern, "1"),),
+    )
+    saved_id = json_object(well(saved, "A1")["custom_json"])["Cultivation"]
+    assert str(saved_id).startswith("ST-EXP-dacrB_MG_1_2-")
+    assert well(saved, "A1")["strain"] == "ΔacrB MG 1-2"
+    assert raw_hash(saved) == raw_hash(before)
+    bundle = export_growth_tabular_data((GrowthRunView(saved, (), ()),))
+    rows = list(csv.DictReader(io.StringIO(bundle.measurements.content.decode())))
+    sample = next(row for row in rows if row["Well Row"] == "A" and row["Well Column"] == "1")
+    assert sample["Cultivation ID"] == saved_id
+    assert sample["Strain"] == "ΔacrB MG 1-2"
+
+
+def test_existing_pattern_id_with_hyphen_strain_exports_without_renaming(
+    repository: SqlPlateReaderRepository,
+) -> None:
+    plate_id = import_run(repository)
+    before = required_snapshot(repository, plate_id)
+    saved = SaveGrowthCultivationsService(repository).execute(
+        ACTOR,
+        plate_id,
+        str(before.metadata["updated_at"]),
+        {"Team_Code": "ST"},
+        (CultivationAssignment("A1", "", DEFAULT_CULTIVATION_PATTERN, "1"),),
+    )
+    custom = json_object(well(saved, "A1")["custom_json"])
+    old_id = str(custom["Cultivation"]).replace("-J3-", "-strain-1-2-")
+    custom["Cultivation"] = old_id
+    with repository.transaction():
+        repository.update_well_layout(
+            plate_id, [{"position": "A1", "strain": "strain-1-2", "custom_json": custom}]
+        )
+    reloaded = required_snapshot(repository, plate_id)
+    bundle = export_growth_tabular_data((GrowthRunView(reloaded, (), ()),))
+    rows = list(csv.DictReader(io.StringIO(bundle.measurements.content.decode())))
+    assert (
+        next(row for row in rows if row["Well Row"] == "A" and row["Well Column"] == "1")[
+            "Cultivation ID"
+        ]
+        == old_id
+    )

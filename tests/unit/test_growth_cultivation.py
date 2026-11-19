@@ -463,3 +463,46 @@ def snapshot() -> PlateSnapshot:
         raw_observations=(),
         revisions=(),
     )
+
+
+@pytest.mark.parametrize("pattern", [None, DEFAULT_CULTIVATION_PATTERN, LEGACY_CULTIVATION_PATTERN])
+@pytest.mark.parametrize(
+    ("strain", "code"),
+    [("acrB MG", "acrB_MG"), ("ΔacrB MG 1-2", "dacrB_MG_1_2"), ("δacrB", "dacrB")],
+)
+def test_editor_preview_normalizes_only_id_strain(
+    pattern: str | None, strain: str, code: str
+) -> None:
+    source = snapshot()
+    source.wells[0]["strain"] = strain
+    result = preview_cultivations(
+        source,
+        {"Team_Code": "ST", "CultivationSystemCode": "MP96A"},
+        (CultivationAssignment("A1", "10", pattern, "1"),),
+    )
+    assert result[0]["Cultivation"].startswith(f"ST-EXP-{code}-")
+    assert result[0]["Strain"] == source.wells[0]["strain"] == strain
+
+
+def test_editor_invalid_component_reports_well_strain_and_offending_field() -> None:
+    source = snapshot()
+    source.wells[0]["strain"] = "acrB MG"
+    with pytest.raises(DomainValidationError) as error:
+        preview_cultivations(
+            source,
+            {"Team_Code": "ST/team"},
+            (CultivationAssignment("A1", "", DEFAULT_CULTIVATION_PATTERN, "1"),),
+        )
+    assert all(text in str(error.value) for text in ("A1", "acrB MG", "team", "ST/team"))
+
+
+def test_normalized_strain_collision_remains_an_error() -> None:
+    source = snapshot()
+    source.wells[0].update(strain="acrB MG", replicate=1)
+    source.wells[1].update(strain="acrB-MG", replicate=1)
+    with pytest.raises(DomainValidationError, match="Duplicate cultivation ID"):
+        preview_cultivations(
+            source,
+            {"Team_Code": "ST", "CultivationSystemCode": "MP96A"},
+            (CultivationAssignment("A1", "1"), CultivationAssignment("A2", "1")),
+        )

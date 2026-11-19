@@ -11,6 +11,7 @@ from datetime import date, datetime
 from itertools import pairwise
 
 from plate_reader.domain.common import DomainIssue, DomainValidationError, IssueCode, WellPosition
+from plate_reader.domain.growth.cultivation import normalize_cultivation_strain
 from plate_reader.domain.growth.cultivation_conditions import (
     condition_json_object,
     cultivation_condition_key,
@@ -668,13 +669,7 @@ def _assigned_strain(assignment: Mapping[str, object]) -> str:
 def _strain_component(value: object, *, location: str) -> str:
     """Use underscores for spaces/hyphens and d for delta; retain original metadata."""
 
-    strain = _text(value)
-    if not strain or not strain.isprintable():
-        raise _error(
-            f"Invalid cultivation strain {strain!r} at {location}: "
-            "use a nonempty name without control or nonprinting characters"
-        )
-    return re.sub(r"\s+", "_", strain).replace("-", "_").replace("Δ", "d").replace("δ", "d")
+    return normalize_cultivation_strain(value, location=location)
 
 
 def _set_ranges(assignments: list[dict[str, object]]) -> None:

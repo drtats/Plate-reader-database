@@ -19,6 +19,17 @@ _SYSTEM_CODE = re.compile(r"[A-Za-z](?:[A-Za-z0-9]*[A-Za-z])?")
 _DECIMAL_RUN = re.compile(r"[0-9]+")
 
 
+def normalize_cultivation_strain(value: object, *, location: str = "cultivation ID") -> str:
+    """Normalize ID spelling only; callers must retain the original strain metadata."""
+    strain = "" if value is None else str(value).strip()
+    if not strain or not strain.isprintable():
+        raise _validation_error(
+            "strain",
+            f"{strain!r} at {location} must be nonempty without control or nonprinting characters",
+        )
+    return re.sub(r"\s+", "_", strain).replace("-", "_").replace("Δ", "d").replace("δ", "d")
+
+
 def generate_cultivation_id(
     team_code: str,
     strain: str,
@@ -88,6 +99,12 @@ def format_cultivation_id(
         value = components[field]
         if not isinstance(value, str) or not value:
             raise _validation_error(field, "must be a non-empty string")
+        if _SAFE_ID.fullmatch(value) is None:
+            raise _validation_error(
+                field,
+                f"value {value!r} is not ID-safe; use letters A-Z/a-z, digits, underscores, "
+                "periods or hyphens (at most 256 characters)",
+            )
         values[field] = value
     if "run" in fields:
         values["run"] = _pattern_run(cultivation_run)
@@ -106,9 +123,14 @@ def format_cultivation_id(
         literal + (values[field] if field is not None else "") for literal, field, _, _ in parts
     )
     if _SAFE_ID.fullmatch(result) is None:
-        raise _validation_error(
-            "pattern", "produces an invalid ID (safe characters, 1-256 characters required)"
+        unsafe = sorted(set(re.sub(r"[A-Za-z0-9_.-]", "", result)))
+        reason = (
+            f"contains unsupported literal characters {''.join(unsafe)!r}; "
+            "use letters A-Z/a-z, digits, underscores, periods or hyphens"
+            if unsafe
+            else f"produces an ID of {len(result)} characters; 1-256 are allowed"
         )
+        raise _validation_error("pattern", reason)
     return result
 
 

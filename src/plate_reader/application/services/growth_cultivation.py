@@ -24,6 +24,7 @@ from plate_reader.domain.growth.cultivation import (
     format_cultivation_id,
     generate_cultivation_id,
     normalize_cultivation_experiment_code,
+    normalize_cultivation_strain,
 )
 
 _CONDITION_WELL_KEYS = (
@@ -218,27 +219,40 @@ def preview_cultivations(
             if condition_replicate is not None
             else _saved_replicate(replicate, position)
         )
-        if assignment.pattern is None:
-            system_code = _registry_component(registry_json, "CultivationSystemCode")
-            cultivation = generate_cultivation_id(
-                team_code, strain, system_code, assignment.cultivation_run, actual_replicate
-            )
-            run = f"{int(assignment.cultivation_run):03d}"
-        else:
-            experiment_code = normalize_cultivation_experiment_code(
-                assignment.pattern, assignment.experiment_code or ""
-            )
-            cultivation = format_cultivation_id(
-                assignment.pattern,
-                team_code=team_code,
-                strain=strain,
-                system_code=system_code,
-                cultivation_run=assignment.cultivation_run,
-                replicate=actual_replicate,
-                experiment_code=experiment_code,
-                position=position,
-            )
-            run = _optional_run(assignment.cultivation_run)
+        try:
+            id_strain = normalize_cultivation_strain(strain, location=f"well {position}")
+            if assignment.pattern is None:
+                system_code = _registry_component(registry_json, "CultivationSystemCode")
+                cultivation = generate_cultivation_id(
+                    team_code, id_strain, system_code, assignment.cultivation_run, actual_replicate
+                )
+                run = f"{int(assignment.cultivation_run):03d}"
+            else:
+                experiment_code = normalize_cultivation_experiment_code(
+                    assignment.pattern, assignment.experiment_code or ""
+                )
+                cultivation = format_cultivation_id(
+                    assignment.pattern,
+                    team_code=team_code,
+                    strain=id_strain,
+                    system_code=system_code,
+                    cultivation_run=assignment.cultivation_run,
+                    replicate=actual_replicate,
+                    experiment_code=experiment_code,
+                    position=position,
+                )
+                run = _optional_run(assignment.cultivation_run)
+        except DomainValidationError as error:
+            raise DomainValidationError(
+                *(
+                    DomainIssue.error(
+                        issue.code,
+                        f"Well {position}, strain {strain!r}: {issue.message}",
+                        **dict(issue.context),
+                    )
+                    for issue in error.issues
+                )
+            ) from error
         record: dict[str, object] = {
             **registry_json,
             "Well": position,

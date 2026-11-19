@@ -8,6 +8,7 @@ import io
 import json
 import math
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from string import Formatter
@@ -34,6 +35,7 @@ from plate_reader.domain.growth.cultivation import (
     format_cultivation_id,
     generate_cultivation_id,
     normalize_cultivation_experiment_code,
+    normalize_cultivation_strain,
 )
 from plate_reader.domain.growth.cultivation_conditions import (
     cultivation_condition_key,
@@ -922,7 +924,7 @@ def _selection_identity(
         cultivation = format_cultivation_id(
             pattern,
             team_code=components["team"],
-            strain=components["strain"],
+            strain=normalize_cultivation_strain(components["strain"]),
             system_code=components["system"],
             cultivation_run=components["run"],
             replicate=plan.replicate,
@@ -1411,26 +1413,38 @@ def _cultivation_metadata(context: _RunContext, well: Mapping[str, object]) -> d
             result["CultivationConditionFields"] = json.dumps(fields, separators=(",", ":"))
         else:
             id_replicate = _integer(well.get("replicate"), "Cultivation biological replicate")
+
         # Condition-based IDs use the saved global number, independent of local labels.
-        if "CultivationIDPattern" in custom:
-            expected = format_cultivation_id(
-                str(result["CultivationIDPattern"]),
-                team_code=_first_text(custom.get("Team_Code")),
-                strain=str(result["Strain"]),
-                system_code=_first_text(custom.get("CultivationSystemCode")),
-                cultivation_run=_first_text(custom.get("CultivationRun")),
-                replicate=id_replicate,
-                experiment_code=str(result["CultivationExperimentCode"]),
-                position=position,
-            )
-        else:
-            expected = generate_cultivation_id(
-                _first_text(custom.get("Team_Code")),
-                str(result["Strain"]),
-                _first_text(custom.get("CultivationSystemCode")),
-                _first_text(custom.get("CultivationRun")),
-                id_replicate,
-            )
+        def expected_id(strain_code: str) -> str:
+            if "CultivationIDPattern" in custom:
+                return format_cultivation_id(
+                    str(result["CultivationIDPattern"]),
+                    team_code=_first_text(custom.get("Team_Code")),
+                    strain=strain_code,
+                    system_code=_first_text(custom.get("CultivationSystemCode")),
+                    cultivation_run=_first_text(custom.get("CultivationRun")),
+                    replicate=id_replicate,
+                    experiment_code=str(result["CultivationExperimentCode"]),
+                    position=position,
+                )
+            else:
+                return generate_cultivation_id(
+                    _first_text(custom.get("Team_Code")),
+                    strain_code,
+                    _first_text(custom.get("CultivationSystemCode")),
+                    _first_text(custom.get("CultivationRun")),
+                    id_replicate,
+                )
+
+        expected = expected_id(normalize_cultivation_strain(result["Strain"]))
+        if cultivation != expected and "CultivationIDPattern" in custom:
+            # Already-saved safe patterns may contain a literal hyphen in the strain.
+            # Accept their original spelling without renaming persistent identities.
+            with suppress(DomainValidationError):
+                original = expected_id(str(result["Strain"]))
+                if cultivation == original:
+                    expected = original
+        if "CultivationIDPattern" not in custom:
             result["CultivationIDPattern"] = LEGACY_CULTIVATION_PATTERN
         if cultivation != expected:
             raise _cultivation_error(

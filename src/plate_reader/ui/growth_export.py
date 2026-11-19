@@ -529,7 +529,14 @@ def _render_registry_preview(preview: RegistryPreview, experiment_names: Mapping
         for assignment in plan.assignments
     ]
     if assignments:
-        st.dataframe(pd.DataFrame(assignments), hide_index=True, width="stretch")
+        frame = pd.DataFrame(assignments)
+        # Controls and unidentified wells have no replicate. Use actual nulls
+        # with an integer dtype so Arrow never has to repair mixed text/numbers.
+        frame["Technical replicate"] = pd.array(
+            [value if value not in ("", None) else None for value in frame["Technical replicate"]],
+            dtype="Int64",
+        )
+        st.dataframe(frame, hide_index=True, width="stretch")
     notices = _group_plate_messages(
         ((plan.plate_id, notice) for plan in preview.plates for notice in plan.notices),
         experiment_names,

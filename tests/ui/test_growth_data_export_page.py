@@ -6,6 +6,8 @@ import csv
 import io
 import json
 
+import pyarrow as pa
+import pytest
 from streamlit.testing.v1 import AppTest
 
 
@@ -116,7 +118,9 @@ def test_failed_combined_save_never_exports_or_exposes_stale_download() -> None:
     assert next(b for b in app.button if b.label == "Save IDs and prepare export").disabled
 
 
-def test_registry_preview_groups_notices_and_keeps_missing_strain_visible() -> None:
+def test_registry_preview_groups_notices_and_keeps_missing_strain_visible(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     app = _export_page_app(legacy=False, registry=True, role="editor").run()
     next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
     store = app.session_state["registry_store"]
@@ -136,6 +140,15 @@ def test_registry_preview_groups_notices_and_keeps_missing_strain_visible() -> N
     assert len(app.warning) == 1
     assert "Experiment 0" in app.warning[0].value
     assert "A3" in app.warning[0].value
+    assignments = next(
+        item.value for item in app.dataframe if "Technical replicate" in item.value.columns
+    )
+    assert str(assignments["Technical replicate"].dtype) == "Int64"
+    assert assignments["Technical replicate"].isna().sum() == 1
+    assert assignments["Technical replicate"].dropna().tolist() == [1, 2, 1]
+    arrow = pa.Table.from_pandas(assignments)
+    assert arrow.column("Technical replicate").type == pa.int64()
+    assert not any("Serialization of dataframe" in record.message for record in caplog.records)
 
 
 def test_failed_export_after_combined_save_reports_persisted_ids() -> None:

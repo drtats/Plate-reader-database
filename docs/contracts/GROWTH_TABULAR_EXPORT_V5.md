@@ -70,3 +70,14 @@ Changes to previously recorded conditions still fail validation. Preview and
 save can update it when the prior conditions still match. If the additional dose
 splits an assigned group, the UI requires a reviewed reassignment and keeps
 previous external IDs in history. Export preparation performs no migration.
+
+## Cultivation strain spelling across editors
+
+The per-experiment cultivation editor, export-only generator and persistent
+registry planner use the same ID spelling rule: spaces and hyphens become
+underscores, and `Δ`/`δ` becomes `d`. Original strain metadata and condition
+fingerprints retain the entered name. Preview/save/export use the normalized
+spelling consistently. Existing valid pattern IDs with literal strain hyphens
+remain accepted on read without renaming them. Collision checks still apply after
+normalization. Invalid pattern components identify the offending field/value;
+editor errors also identify the well and original strain.
