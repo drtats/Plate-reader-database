@@ -32,6 +32,17 @@ to load, and 8 MiB for the database. These were intentionally wider than the obs
 local p95 values to tolerate CI and filesystem variability. A failure is a signal
 to investigate and remeasure; budgets must not be silently raised.
 
+The CI persistence check now uses the median of five fresh-database samples per
+adapter, matching the baseline's repetition count. The limits remain 1.5 seconds
+to save, 0.25 seconds to load, and 1 MiB per database. Every sample must create a
+new run, load all 13,920 measurements, and retain compact storage. Timing failures
+include all five save/load samples. This measures typical performance and tolerates
+isolated runner stalls; it does not guarantee a maximum individual request latency.
+Three slow samples still fail the median budget. This replaces the single-sample
+check after the 2026-12-14 CI run recorded one fake-cloud save at 2.149 seconds,
+while the unchanged test passed locally. That observation alone does not establish
+whether the CI delay was CPU contention or another source of timing variability.
+
 Run the harness with:
 
 ```bash
