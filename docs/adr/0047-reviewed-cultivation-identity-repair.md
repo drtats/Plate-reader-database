@@ -2,6 +2,9 @@
 
 Accepted 2026-12-14.
 
+The shared-rule restriction below is extended by ADR 0048 for explicitly reviewed
+matching-rule changes. Inconsistent saved rules and experiment numbers remain protected.
+
 The previous condition-reassignment option ran after strict saved-component and
 duplicate validation. A copied identity, such as the same ID on wells A10 and A11,
 therefore blocked preview even when reassignment was explicitly enabled. Domain

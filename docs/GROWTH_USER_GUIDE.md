@@ -229,6 +229,11 @@ Matching uses strain, medium, treatment doses and units (including combinations)
 inoculum, temperature, culture volume and chosen additional condition fields.
 **Concentration matching** defaults to **2 decimal places**. Doses of `0.1875` and `0.19`
 match as `0.19`. The menu also offers exact and significant-figure rules.
+For already-saved IDs, choose the new rule and enable **Reassign changed or
+inconsistent cultivation IDs**, then preview and save. The preview explains the
+old/new rule and shows any changed IDs. Exact matching uses the stored numerical
+concentrations; changing precision cannot reconstruct digits already lost during
+manual entry. Two decimal places can merge distinct low doses into the same value.
 Micro-unit spellings (`µ`, `μ`, `u`, and known encoding artifacts such as `Œº`) match
 as ASCII `u`; unit scales are not converted. Original concentration columns stay
 unchanged, with **Matching concentration** columns and the precision rule alongside.
@@ -254,7 +259,8 @@ experiment number, raw measurements, original replicate labels and unrelated
 metadata; changed IDs are retained in history. All wells sharing a duplicate ID
 receive replacements, so select every affected experiment if an ID spans runs.
 Malformed primary numbering or conflicting saved experiment rules cannot be
-resolved automatically and remain blocked with a diagnostic.
+resolved automatically and remain blocked with a diagnostic. This is separate from
+deliberately selecting a new, consistent matching rule in the export controls.
 
 The **Legacy export patterns** option retains older export-only naming controls.
 Persistent plate/condition IDs remain authoritative even there. The workspace's legacy

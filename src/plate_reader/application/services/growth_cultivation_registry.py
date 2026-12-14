@@ -123,6 +123,8 @@ class SaveGrowthCultivationRegistryService:
                 next_registry = {**previous_registry, **json_object(plan.registry)}
                 if "CultivationConcentrationDecimalPlaces" in plan.registry:
                     next_registry.pop("CultivationConcentrationSignificantFigures", None)
+                elif "CultivationConcentrationSignificantFigures" in plan.registry:
+                    next_registry.pop("CultivationConcentrationDecimalPlaces", None)
                 plate_custom["cultivation_registry"] = next_registry
 
                 current_rows = rows_by_plate.get(plan.plate_id, [])
@@ -171,6 +173,8 @@ class SaveGrowthCultivationRegistryService:
                     merged = {**custom, **planned}
                     if "CultivationConcentrationDecimalPlaces" in planned:
                         merged.pop("CultivationConcentrationSignificantFigures", None)
+                    elif "CultivationConcentrationSignificantFigures" in planned:
+                        merged.pop("CultivationConcentrationDecimalPlaces", None)
                     if merged == custom:
                         continue
                     changes.append({"position": position, "custom_json": merged})

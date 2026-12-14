@@ -266,8 +266,12 @@ Explicit reviewed reassignment also repairs inconsistent redundant well-ID field
 duplicate IDs/replicates and changed condition fingerprints (ADR 0047). Current
 external IDs reserve every owner, rather than a single overwritten owner. An
 ambiguous duplicate is retired for all owners; repairs require all affected
-experiments to be selected. Experiment numbers and shared matching rules remain
-protected. Diagnostics include experiment/well, field, saved and expected values,
+experiments to be selected. Experiment numbers remain protected. Shared and per-well
+rules must agree before a reviewed matching-rule change (ADR 0048); choosing a new
+precision or additional condition fields requires explicit reassignment. The
+preview shows the old/new rule and preserves IDs where condition groups remain
+equivalent. Saving replaces obsolete precision metadata in both shared and well
+records. Diagnostics include experiment/well, field, saved and expected values,
 and the next action. Preview still performs no writes; save recomputes and
 validates the entire library under the existing transaction lock.
 

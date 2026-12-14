@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -53,6 +54,61 @@ def _row(plate: str, position: str, **changes: object) -> dict[str, object]:
 SETTINGS = RegistrySettings("ST", "MP96A")
 
 
+@pytest.mark.parametrize(
+    "target",
+    [RegistrySettings("ST", "MP96A", n) for n in (2, 3, 4)]
+    + [RegistrySettings("ST", "MP96A", concentration_exact=True)],
+)
+def test_reviewed_matching_rule_change_splits_low_doses_and_is_stable(
+    target: RegistrySettings,
+) -> None:
+    rows = [
+        _row("p1", "A9", concentration="0.00390625"),
+        _row("p1", "A10", concentration="0.001953125"),
+    ]
+    old = _plan(rows, "p1")
+    _persist(rows, old)
+    before = deepcopy(rows)
+    with pytest.raises(DomainValidationError) as error:
+        plan_plate_condition_cultivations(rows, ("p1",), settings=target)
+    assert "2 decimal places" in str(error.value)
+    assert "Reassign changed or inconsistent cultivation IDs" in str(error.value)
+    (reviewed,) = plan_plate_condition_cultivations(
+        rows, ("p1",), settings=replace(target, reassign_changed_conditions=True)
+    )
+    assert rows == before
+    assert reviewed.plate_number == old[0].plate_number
+    assert len({a["CultivationConditionNumber"] for a in reviewed.assignments}) == 2
+    assert reviewed.assignments[1]["PreviousCultivationIDs"] == [
+        old[0].assignments[1]["Cultivation"]
+    ]
+    _persist(rows, (reviewed,))
+    assert plan_plate_condition_cultivations(rows, ("p1",), settings=target)[0].assignments == (
+        reviewed.assignments
+    )
+    for row in rows:
+        saved_plate_condition_identity(row, row)
+    assert [row["concentration"] for row in rows] == ["0.00390625", "0.001953125"]
+
+
+def test_additional_matching_fields_change_requires_explicit_review() -> None:
+    rows = [
+        _row("p1", "A1", custom_json='{"oxygen":"aerobic"}'),
+        _row("p1", "A2", custom_json='{"oxygen":"anaerobic"}'),
+    ]
+    _persist(rows, _plan(rows, "p1"))
+    target = RegistrySettings("ST", "MP96A", condition_fields=("oxygen",))
+    with pytest.raises(DomainValidationError, match="additional condition fields"):
+        plan_plate_condition_cultivations(rows, ("p1",), settings=target)
+    (reviewed,) = plan_plate_condition_cultivations(
+        rows, ("p1",), settings=replace(target, reassign_changed_conditions=True)
+    )
+    assert len({a["CultivationConditionNumber"] for a in reviewed.assignments}) == 2
+    _persist(rows, (reviewed,))
+    for row in rows:
+        saved_plate_condition_identity(row, row)
+
+
 def _plan(rows: list[dict[str, object]], *plates: str) -> tuple[RegistryPlatePlan, ...]:
     return plan_plate_condition_cultivations(rows, plates, settings=SETTINGS)
 
@@ -70,6 +126,8 @@ def _persist(rows: list[dict[str, object]], plans: tuple[RegistryPlatePlan, ...]
             custom.update({key: value for key, value in assignment.items() if key != "Well"})
             if "CultivationConcentrationDecimalPlaces" in assignment:
                 custom.pop("CultivationConcentrationSignificantFigures", None)
+            elif "CultivationConcentrationSignificantFigures" in assignment:
+                custom.pop("CultivationConcentrationDecimalPlaces", None)
             row["custom_json"] = json.dumps(custom)
 
 

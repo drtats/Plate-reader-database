@@ -36,7 +36,7 @@ _LABORATORY_PATTERN = "Original laboratory format"
 _CUSTOM_PATTERN = "Custom pattern"
 _SAVED_PATTERNS = "Use saved patterns"
 _EXPORT_IDENTITY_VERSION = "export_run_v3"
-_REGISTRY_IDENTITY_VERSION = "plate_condition_v5"
+_REGISTRY_IDENTITY_VERSION = "plate_condition_v6"
 _SAVED_WORKFLOW = "Saved experiment + condition IDs (recommended)"
 _LEGACY_WORKFLOW = "Legacy export patterns"
 _CONCENTRATION_OPTIONS = (
@@ -336,7 +336,10 @@ def _render_saved_registry_workflow(
         "Concentration matching",
         _CONCENTRATION_OPTIONS,
         key="growth_registry_concentration_matching",
-        help="Only condition-group doses use this precision; saved doses stay intact.",
+        help=(
+            "Only condition matching uses this precision; saved doses stay intact. "
+            "To change the rule for saved IDs, enable reassignment below, then preview and save."
+        ),
     )
     reassign_changed_conditions = st.checkbox(
         "Reassign changed or inconsistent cultivation IDs",
@@ -344,8 +347,8 @@ def _render_saved_registry_workflow(
         key="growth_registry_reassign_changed_conditions",
         help=(
             "Repair inconsistent or duplicate saved IDs, or regroup wells after condition "
-            "changes. Select every experiment sharing a duplicate ID. Preview shows the "
-            "proposed repairs; saving retains previous IDs in history."
+            "or matching-rule changes. Select every experiment sharing a duplicate ID. "
+            "Preview shows the proposed repairs; saving retains previous IDs in history."
         ),
     )
     extra_fields_text = st.text_input(

@@ -45,3 +45,4 @@ ADRs record decisions that constrain multiple modules or phases.
 - [ADR-0033](0033-export-all-growth-layout-columns.md): complete Growth layout export columns
 - [ADR-0046](0046-growth-checkerboard-layout-and-exports.md) covers Growth checkerboard layouts and exports.
 - [ADR-0047](0047-reviewed-cultivation-identity-repair.md): reviewed cultivation identity repair.
+- [ADR-0048](0048-reviewed-cultivation-matching-rule-changes.md): reviewed cultivation matching-rule changes.

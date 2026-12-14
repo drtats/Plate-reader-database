@@ -216,28 +216,31 @@ def plan_plate_condition_cultivations(
             and "CultivationConcentrationDecimalPlaces" not in old_registry
             and requested_significant is None
         )
-        decimal, significant = (
-            (requested_decimal, requested_significant)
-            if precision_upgrade or not existing
-            else (saved_decimal, saved_significant)
-        )
-        fields = (
+        saved_fields = (
             _fields(old_registry.get("CultivationConditionFields"))
             if existing
             else requested_fields
         )
-        if existing and (
-            (decimal, significant) != (requested_decimal, requested_significant)
-            or fields != requested_fields
-        ):
-            raise _error("Saved cultivation matching rules cannot be changed", plate_id=plate_id)
-        precision_metadata = (
-            {"CultivationConcentrationSignificantFigures": significant}
-            if existing
-            and not precision_upgrade
-            and "CultivationConcentrationDecimalPlaces" not in old_registry
-            else _precision_metadata(decimal, significant)
+        rules_changed = existing and (
+            (saved_decimal, saved_significant) != (requested_decimal, requested_significant)
+            or saved_fields != requested_fields
         )
+        if (
+            rules_changed
+            and not settings.reassign_changed_conditions
+            and not (precision_upgrade and saved_fields == requested_fields)
+        ):
+            raise _error(
+                f"{_well_description(plate_rows[0])}: saved cultivation matching rules "
+                f"use {_rule_description(saved_decimal, saved_significant, saved_fields)}; "
+                "requested "
+                f"{_rule_description(requested_decimal, requested_significant, requested_fields)}. "
+                f"{_repair_action()} Stored concentrations will not be changed.",
+                plate_id=plate_id,
+            )
+        decimal, significant = requested_decimal, requested_significant
+        fields = requested_fields
+        precision_metadata = _precision_metadata(decimal, significant)
         scope = _text(old_registry.get("CultivationReplicateScope"))
         eligible = any(
             not _blank(row.get("is_blank")) and _text(row.get("strain")) for row in plate_rows
@@ -271,14 +274,18 @@ def plan_plate_condition_cultivations(
             )
         reassigning = bool(repair_reasons[plate_id])
         treatment_upgrade = plate_id in added_treatment_plates
-        upgrading = precision_upgrade or treatment_upgrade
+        upgrading = precision_upgrade or rules_changed or treatment_upgrade
         if upgrading or reassigning:
             target_rule = (
                 "saved identity repair"
                 if reassigning
                 else "additional treatment"
                 if treatment_upgrade
-                else ("exact" if settings.concentration_exact else "decimal-place")
+                else "significant-figure"
+                if significant is not None
+                else "exact"
+                if decimal is None
+                else "decimal-place"
             )
             # Permit an explicit reviewed metadata migration only when each saved
             # group maps bijectively to one group under the requested rule.
@@ -366,10 +373,17 @@ def plan_plate_condition_cultivations(
                 "Saving will include the additional treatments in the condition "
                 "fingerprints. Existing cultivation IDs are preserved."
             )
-        elif precision_upgrade and not reassigning:
+        elif (precision_upgrade or rules_changed) and not reassigning:
             notices.append(
-                f"Saved significant-figure fingerprints will be updated to {target_rule} "
+                f"Saved condition fingerprints will be updated to {target_rule} "
                 "matching; experiment, condition, replicate, and external IDs remain unchanged."
+            )
+        if rules_changed:
+            notices.append(
+                "Saving changes the matching rule from "
+                f"{_rule_description(saved_decimal, saved_significant, saved_fields)} to "
+                f"{_rule_description(decimal, significant, fields)}. "
+                "Stored concentrations and raw measurements remain unchanged."
             )
         if reassigning:
             notices.append(
@@ -550,8 +564,10 @@ def plan_plate_condition_cultivations(
             registry["RetiredCultivationConditionNumbers"] = [
                 _number(group) for group in sorted(retired_groups)
             ]
-        if upgrading:
+        if "CultivationConcentrationDecimalPlaces" in precision_metadata:
             registry.pop("CultivationConcentrationSignificantFigures", None)
+        else:
+            registry.pop("CultivationConcentrationDecimalPlaces", None)
         if team:
             registry["Team_Code"] = team
         if system:
@@ -903,6 +919,17 @@ def _precision_metadata(decimal: int | None, significant: int | None) -> dict[st
         if significant is None
         else {"CultivationConcentrationSignificantFigures": significant}
     )
+
+
+def _rule_description(decimal: int | None, significant: int | None, fields: tuple[str, ...]) -> str:
+    precision = (
+        f"{significant} significant figures"
+        if significant is not None
+        else f"{decimal} decimal places"
+        if decimal is not None
+        else "exact concentrations"
+    )
+    return f"{precision}; additional condition fields: {', '.join(fields) or 'none'}"
 
 
 def _resolved_code(

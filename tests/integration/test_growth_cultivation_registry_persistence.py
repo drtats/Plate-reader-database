@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -20,7 +21,10 @@ from plate_reader.application.services.growth_cultivation_registry import (
 from plate_reader.application.services.growth_import import ImportGrowthRunService
 from plate_reader.domain.common import DomainValidationError
 from plate_reader.domain.growth import GROWTH_NORMALIZATION_VERSION
-from plate_reader.domain.growth.cultivation_registry import RegistrySettings
+from plate_reader.domain.growth.cultivation_registry import (
+    RegistrySettings,
+    saved_plate_condition_identity,
+)
 from plate_reader.infrastructure.database import (
     DatabaseBackend,
     DatabaseConfig,
@@ -808,6 +812,68 @@ def test_saved_registry_descriptions_update_without_reformatting_ids(
         **before_registry,
         "Objective": "Updated objective",
     }
+
+
+def test_matching_precision_can_change_both_directions_without_changing_measurements(
+    repository: SqlPlateReaderRepository,
+) -> None:
+    from plate_reader.application.services.growth_tabular_export import (
+        ExportGrowthTabularData,
+        ExportGrowthTabularDataService,
+    )
+
+    plate_id = _import_plate(repository)
+    with repository.transaction():
+        repository.update_well_layout(
+            plate_id,
+            [
+                {"position": "A1", "concentration": 0.00390625},
+                {"position": "A2", "concentration": 0.001953125},
+            ],
+        )
+    previewer = PreviewGrowthCultivationRegistryService(repository)
+    saver = SaveGrowthCultivationRegistryService(repository)
+    saver.execute(EDITOR, previewer.execute(EDITOR, (plate_id,), SETTINGS))
+    before = repository.load_plate(plate_id)
+    assert before is not None
+    original_wells = {well["position"]: well for well in before.wells}
+    targets = (
+        RegistrySettings("ST", "MP96A", 3),
+        RegistrySettings("ST", "MP96A", concentration_exact=True),
+        RegistrySettings("ST", "MP96A", 4),
+        RegistrySettings("ST", "MP96A", 2),
+        SETTINGS,
+    )
+    for target in targets:
+        reviewed = previewer.execute(
+            EDITOR, (plate_id,), replace(target, reassign_changed_conditions=True)
+        )
+        assert saver.execute(EDITOR, reviewed) == (plate_id,)
+        after = repository.load_plate(plate_id)
+        assert after is not None and after.raw_observations == before.raw_observations
+        registry = json.loads(after.metadata["plate_custom_json"])["cultivation_registry"]
+        significant = target.concentration_significant_figures
+        absent = (
+            "CultivationConcentrationDecimalPlaces"
+            if significant is not None
+            else "CultivationConcentrationSignificantFigures"
+        )
+        assert absent not in registry
+        for well in after.wells:
+            assert well["concentration"] == original_wells[well["position"]]["concentration"]
+            if well["position"] in ("A1", "A2"):
+                assert absent not in json.loads(well["custom_json"])
+                saved_plate_condition_identity(well, after.metadata)
+        first = _well_custom(repository, plate_id, "A1")
+        second = _well_custom(repository, plate_id, "A2")
+        assert (first["CultivationConditionNumber"] == second["CultivationConditionNumber"]) == (
+            target == SETTINGS
+        )
+        assert first["CultivationPlateNumber"] == second["CultivationPlateNumber"] == "01"
+        assert saver.execute(EDITOR, previewer.execute(EDITOR, (plate_id,), target)) == ()
+        ExportGrowthTabularDataService(repository).execute(
+            ExportGrowthTabularData(EDITOR, (plate_id,), require_saved_cultivation_ids=True)
+        )
 
 
 def _saved_plate_with_copied_column_identity(

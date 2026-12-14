@@ -297,6 +297,39 @@ def test_registry_preview_error_leaves_save_disabled_and_does_not_load_raw_data(
     assert "registry_plate_writes" not in app.session_state
 
 
+@pytest.mark.parametrize(
+    "matching", ["3 significant figures", "4 significant figures", "Exact values"]
+)
+def test_saved_matching_rule_can_be_changed_with_review_and_exported(matching: str) -> None:
+    app = _export_page_app(legacy=False, registry=True, role="editor").run()
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    next(b for b in app.button if b.label == "Save cultivation IDs").click().run()
+    writes = app.session_state["registry_well_writes"]
+    app.selectbox(key="growth_registry_concentration_matching").select(matching).run()
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    assert not app.exception and app.error
+    assert "2 decimal places" in app.error[0].value
+    assert "Reassign changed or inconsistent cultivation IDs" in app.error[0].value
+    assert next(b for b in app.button if b.label == "Save cultivation IDs").disabled
+    assert app.session_state["registry_well_writes"] == writes
+    app.checkbox(key="growth_registry_reassign_changed_conditions").check().run()
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    assert not app.exception and not app.error
+    assignments = app.session_state["growth_registry_preview"].plates[0].assignments
+    assert (
+        assignments[0]["CultivationConditionNumber"] != assignments[1]["CultivationConditionNumber"]
+    )
+    assert assignments[1]["PreviousCultivationIDs"]
+    assert app.session_state["registry_well_writes"] == writes
+    assert "raw_load_calls" not in app.session_state
+    next(b for b in app.button if b.label == "Save IDs and prepare export").click().run()
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    assert app.get("download_button")
+    app.checkbox(key="growth_registry_reassign_changed_conditions").uncheck().run()
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    assert not app.exception and not app.error
+
+
 def test_duplicate_saved_ids_show_exact_mismatch_then_reviewed_repair_exports() -> None:
     app = _export_page_app(legacy=False, registry=True, role="editor").run()
     next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
