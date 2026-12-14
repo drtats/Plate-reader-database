@@ -297,6 +297,43 @@ def test_registry_preview_error_leaves_save_disabled_and_does_not_load_raw_data(
     assert "registry_plate_writes" not in app.session_state
 
 
+def test_duplicate_saved_ids_show_exact_mismatch_then_reviewed_repair_exports() -> None:
+    app = _export_page_app(legacy=False, registry=True, role="editor").run()
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    next(b for b in app.button if b.label == "Save cultivation IDs").click().run()
+    store = app.session_state["registry_store"]
+    wells = store["plate-0"]["wells"]
+    duplicate = wells[0]["custom_json"]["Cultivation"]
+    wells[1]["custom_json"] = dict(wells[0]["custom_json"])
+    app.session_state["registry_store"] = store
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    assert not app.exception
+    message = app.error[0].value
+    for detail in ("Experiment 0", "well A2", "InternalCultivationID", "saved", "expected"):
+        assert detail in message
+    assert next(b for b in app.button if b.label == "Save cultivation IDs").disabled
+    assert "raw_load_calls" not in app.session_state
+    writes = app.session_state["registry_well_writes"]
+
+    app.checkbox(key="growth_registry_reassign_changed_conditions").check().run()
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    assert not app.exception and not app.error
+    assert any("InternalCultivationID" in warning.value for warning in app.warning)
+    assert app.session_state["registry_well_writes"] == writes
+    plan = app.session_state["growth_registry_preview"].plates[0]
+    assert len(plan.reassignments) == 2
+    assert duplicate not in {a["Cultivation"] for a in plan.assignments}
+    next(b for b in app.button if b.label == "Save IDs and prepare export").click().run()
+    assert not app.exception and not app.error, [error.value for error in app.error]
+    assert app.get("download_button")
+    assert app.session_state["registry_well_writes"] == writes + 1
+    assert app.session_state["raw_load_calls"] == 2
+    app.checkbox(key="growth_registry_reassign_changed_conditions").uncheck().run()
+    assert not app.get("download_button")
+    next(b for b in app.button if b.label == "Preview cultivation IDs").click().run()
+    assert not app.exception and not app.error
+
+
 def test_export_search_is_metadata_only_until_prepare_then_offers_both_files() -> None:
     app = _export_page_app().run()
     app.checkbox(key="growth_export_full_metadata").check().run()
@@ -837,6 +874,7 @@ class Repository:
                 rows.append({
                     **well,
                     "plate_id": plate_id,
+                    "experiment_name": metadata["name"],
                     "experiment_date": metadata["experiment_date"],
                     "created_at": metadata["created_at"],
                     "deleted_at": None,
@@ -854,7 +892,8 @@ class Repository:
             raise RuntimeError("simulated registry save failure")
         record = registry_store()[str(plate_id)]
         assert record["metadata"]["updated_at"] == expected_version
-        record["metadata"]["plate_custom_json"] = changes["custom_json"]
+        if "custom_json" in changes:
+            record["metadata"]["plate_custom_json"] = changes["custom_json"]
         record["metadata"]["updated_at"] = "v2"
         st.session_state["registry_plate_writes"] = st.session_state.get(
             "registry_plate_writes", 0

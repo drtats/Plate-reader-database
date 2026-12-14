@@ -96,9 +96,11 @@ def plan_plate_condition_cultivations(
 
     plate_reservations: dict[int, str] = {}
     saved_numbers: dict[str, int] = {}
-    saved_ids: dict[str, str] = {}
+    saved_ids: dict[str, set[str]] = defaultdict(set)
     historical_ids: dict[str, set[str]] = defaultdict(set)
-    active_other_ids: dict[str, str] = {}
+    active_other_ids: dict[str, set[str]] = defaultdict(set)
+    repair_reasons: dict[str, list[str]] = defaultdict(list)
+    rows_by_well = {_text(row.get("well_id")): row for row in rows}
     added_treatment_plates: set[str] = set()
     group_reservations: dict[str, dict[int, str]] = defaultdict(dict)
     replicate_reservations: dict[tuple[str, int], dict[int, str]] = defaultdict(dict)
@@ -120,10 +122,15 @@ def plan_plate_condition_cultivations(
                     historical_ids[historical_id.strip()].add(well_id)
             if custom.get("CultivationNumberingScheme") != SCHEME:
                 if old_id:
-                    active_other_ids[old_id] = well_id
+                    active_other_ids[old_id].add(well_id)
                 continue
+            repairs = (
+                repair_reasons[plate_id]
+                if plate_id in selected and settings.reassign_changed_conditions
+                else None
+            )
             identity, added_treatments = _saved_identity(
-                row, row, validate_current=plate_id in selected
+                row, row, validate_current=plate_id in selected, repairs=repairs
             )
             if added_treatments:
                 added_treatment_plates.add(plate_id)
@@ -135,19 +142,52 @@ def plan_plate_condition_cultivations(
             key = _text(identity["CultivationConditionKey"])
             previous = group_reservations[plate_id].get(group)
             if previous is not None and previous != key:
-                raise _error(
-                    "Saved condition number belongs to different conditions", plate_id=plate_id
+                _review_or_raise(
+                    _identity_error(
+                        row,
+                        row,
+                        "CultivationConditionKey",
+                        key,
+                        previous,
+                        reason="Saved condition number belongs to different conditions",
+                    ),
+                    repairs,
                 )
             group_reservations[plate_id][group] = key
             replicate = identity["CultivationReplicate"]
             assert isinstance(replicate, int)
             owner = replicate_reservations[(plate_id, group)].get(replicate)
             if owner is not None and owner != well_id:
-                raise _error("Duplicate saved technical replicate", plate_id=plate_id)
+                _review_or_raise(
+                    _error(
+                        f"Duplicate saved technical replicate R{replicate} for condition "
+                        f"{_number(group)}: {_well_description(rows_by_well[owner])} and "
+                        f"{_well_description(row)}. {_repair_action()}",
+                        plate_id=plate_id,
+                        well=well_id,
+                    ),
+                    repairs,
+                )
             replicate_reservations[(plate_id, group)][replicate] = well_id
-            if old_id in saved_ids and saved_ids[old_id] != well_id:
-                raise _error("Duplicate saved cultivation ID", cultivation=old_id)
-            saved_ids[old_id] = well_id
+            saved_ids[old_id].add(well_id)
+    # An ambiguous ID must be retired for every owner. Keeping it on one well
+    # would collide with the other well's history on the next preview/export.
+    for cultivation, owners in saved_ids.items():
+        other_owners = owners | active_other_ids.get(cultivation, set())
+        if len(other_owners) < 2:
+            continue
+        owner_plates = {_text(rows_by_well[owner].get("plate_id")) for owner in other_owners}
+        error = _error(
+            f"Duplicate saved cultivation ID {cultivation!r}: "
+            + "; ".join(_well_description(rows_by_well[owner]) for owner in sorted(other_owners))
+            + ". Select all affected experiments. "
+            + _repair_action(),
+            cultivation=cultivation,
+        )
+        if not settings.reassign_changed_conditions or not owner_plates <= selected:
+            raise error
+        for owner_plate in owner_plates:
+            repair_reasons[owner_plate].append(str(error))
     for plate_id, saved_number in saved_numbers.items():
         previous_owner = plate_reservations.get(saved_number)
         if previous_owner is not None and previous_owner != plate_id:
@@ -229,12 +269,14 @@ def plan_plate_condition_cultivations(
             raise _error(
                 "Retired cultivation condition number is still assigned", plate_id=plate_id
             )
-        reassigning = False
+        reassigning = bool(repair_reasons[plate_id])
         treatment_upgrade = plate_id in added_treatment_plates
         upgrading = precision_upgrade or treatment_upgrade
-        if upgrading:
+        if upgrading or reassigning:
             target_rule = (
-                "additional treatment"
+                "saved identity repair"
+                if reassigning
+                else "additional treatment"
                 if treatment_upgrade
                 else ("exact" if settings.concentration_exact else "decimal-place")
             )
@@ -263,7 +305,7 @@ def plan_plate_condition_cultivations(
                         raise _error(
                             f"{target_rule.capitalize()} matching changes saved condition groups; "
                             "select "
-                            "'Reassign condition IDs when groups change', then preview "
+                            "'Reassign changed or inconsistent cultivation IDs', then preview "
                             "and save the reviewed IDs",
                             plate_id=plate_id,
                         )
@@ -316,7 +358,7 @@ def plan_plate_condition_cultivations(
             )
         assignments: list[dict[str, object]] = []
         reassignments: list[tuple[str, str, str]] = []
-        warnings: list[str] = []
+        warnings: list[str] = list(dict.fromkeys(repair_reasons[plate_id]))
         missing_strain_positions: list[str] = []
         notices: list[str] = []
         if treatment_upgrade and not reassigning:
@@ -346,6 +388,9 @@ def plan_plate_condition_cultivations(
                 "Local_Cultivation_ID": f"EXP{number}-{pos[0]}{int(pos[1:]):02d}",
                 "CultivationPlateNumber": number,
             }
+            previous_ids = custom.get("PreviousCultivationIDs")
+            if isinstance(previous_ids, list) and previous_ids:
+                assignment["PreviousCultivationIDs"] = list(previous_ids)
             was_saved = custom.get("CultivationNumberingScheme") == SCHEME
             saved = was_saved and not reassigning
             is_blank = _blank(row.get("is_blank"))
@@ -404,10 +449,12 @@ def plan_plate_condition_cultivations(
                 rep = 1
                 while True:
                     candidate_id = _external(team, strain, system, f"{number}{_number(group)}", rep)
-                    owner = saved_ids.get(candidate_id) or active_other_ids.get(candidate_id)
+                    owners = saved_ids.get(candidate_id, set()) | active_other_ids.get(
+                        candidate_id, set()
+                    )
                     if (
                         rep not in occupied
-                        and (not reassigning or owner is None or owner == well_id)
+                        and (not reassigning or not owners - {well_id})
                         and not historical_ids.get(candidate_id, set()) - {well_id}
                     ):
                         break
@@ -416,8 +463,10 @@ def plan_plate_condition_cultivations(
             condition = _number(group)
             run = f"{number}{condition}"
             cultivation = _external(team, strain, system, run, rep)
-            conflicting = saved_ids.get(cultivation) or active_other_ids.get(cultivation)
-            if conflicting is not None and conflicting != well_id:
+            conflicting = (
+                saved_ids.get(cultivation, set()) | active_other_ids.get(cultivation, set())
+            ) - {well_id}
+            if conflicting:
                 raise _error(
                     "Cultivation ID collides with another saved ID", cultivation=cultivation
                 )
@@ -426,7 +475,7 @@ def plan_plate_condition_cultivations(
                     "Cultivation ID collides with another well's previous ID",
                     cultivation=cultivation,
                 )
-            saved_ids[cultivation] = well_id
+            saved_ids[cultivation].add(well_id)
             assignment.update(
                 {
                     "Cultivation": cultivation,
@@ -546,6 +595,7 @@ def _saved_identity(
     metadata: Mapping[str, object],
     *,
     validate_current: bool,
+    repairs: list[str] | None = None,
 ) -> tuple[dict[str, object], bool]:
     """Reservation reads validate components even when an inactive well was edited."""
 
@@ -562,17 +612,30 @@ def _saved_identity(
         raise _error("Saved cultivation is now marked blank")
     run = f"{number}{condition}"
     saved_cultivation = custom.get("Cultivation")
-    if not isinstance(saved_cultivation, str):
-        raise _error("Saved cultivation ID is missing")
+    if saved_cultivation is not None and not isinstance(saved_cultivation, str):
+        raise _identity_error(
+            well,
+            metadata,
+            "Cultivation",
+            saved_cultivation,
+            "a text ID or an empty value",
+            repairable=False,
+        )
     expected = re.fullmatch(
         rf"{re.escape(team)}-EXP-(.+)-"
         rf"{re.escape(system + run)}R{rep}",
-        saved_cultivation,
+        saved_cultivation if isinstance(saved_cultivation, str) else "",
     )
-    if expected is None:
-        raise _error("Saved cultivation identity has inconsistent component", field="Cultivation")
+    if expected is None and not validate_current:
+        raise _identity_error(
+            well,
+            metadata,
+            "Cultivation",
+            saved_cultivation,
+            f"{team}-EXP-<strain>-{system}{run}R{rep}",
+        )
     strain = _strain_component(
-        well.get("strain") if validate_current else expected[1],
+        well.get("strain") if validate_current else expected[1] if expected else "",
         location=f"experiment {number}, well {_text(well.get('position'))}",
     )
     required: dict[str, object] = {
@@ -595,20 +658,40 @@ def _saved_identity(
         raise _error("Saved cultivation requires stable well_id")
     for field, value in required.items():
         if custom.get(field) != value:
-            raise _error("Saved cultivation identity has inconsistent component", field=field)
+            _review_or_raise(
+                _identity_error(well, metadata, field, custom.get(field), value), repairs
+            )
     position = _position(well.get("position"))
     # Accept the former generated label when reading existing assignments.
-    if custom.get("Local_Cultivation_ID") not in {
+    if custom.get("Local_Cultivation_ID") not in (
         f"EXP{number}-{position[0]}{int(position[1:]):02d}",
         f"P{number}-{position[0]}{int(position[1:]):02d}",
-    }:
-        raise _error("Saved local cultivation position is inconsistent")
+    ):
+        _review_or_raise(
+            _identity_error(
+                well,
+                metadata,
+                "Local_Cultivation_ID",
+                custom.get("Local_Cultivation_ID"),
+                f"EXP{number}-{position[0]}{int(position[1:]):02d}",
+                reason="Saved local cultivation position is inconsistent",
+            ),
+            repairs,
+        )
     fields = _fields(custom.get("CultivationConditionFields"))
     decimal, significant = _stored_precision(custom)
     scope = _text(custom.get("CultivationReplicateScope"))
     key = custom.get("CultivationConditionKey")
     if not isinstance(key, str) or not key:
-        raise _error("Saved cultivation condition fingerprint is missing")
+        raise _identity_error(
+            well,
+            metadata,
+            "CultivationConditionKey",
+            key,
+            "a saved condition fingerprint",
+            reason="Saved cultivation condition fingerprint is missing",
+            repairable=False,
+        )
     added_treatments = False
     if validate_current:
         current_key = cultivation_condition_key(
@@ -628,7 +711,17 @@ def _saved_identity(
                 well, key, current_key, significant_figures=significant, decimal_places=decimal
             )
             if not added_treatments:
-                raise _error("Saved cultivation condition fingerprint changed")
+                _review_or_raise(
+                    _identity_error(
+                        well,
+                        metadata,
+                        "CultivationConditionKey",
+                        key,
+                        current_key,
+                        reason="Saved cultivation condition fingerprint changed",
+                    ),
+                    repairs,
+                )
     if validate_current and registry.get("scheme") == SCHEME:
         shared = {
             "CultivationPlateNumber": number,
@@ -641,18 +734,89 @@ def _saved_identity(
         }
         for field, value in shared.items():
             if registry.get(field) != value:
-                raise _error("Saved plate and well cultivation rules disagree", field=field)
+                raise _identity_error(
+                    well,
+                    metadata,
+                    field,
+                    custom.get(field),
+                    registry.get(field),
+                    reason="Saved plate and well cultivation rules disagree",
+                    repairable=False,
+                )
         if _stored_precision(registry) != (decimal, significant):
-            raise _error("Saved plate and well cultivation rules disagree", field="concentration")
+            raise _identity_error(
+                well,
+                metadata,
+                "concentration matching (decimal places, significant figures)",
+                (decimal, significant),
+                _stored_precision(registry),
+                reason="Saved plate and well cultivation rules disagree",
+                repairable=False,
+            )
     return {
         **required,
-        "Local_Cultivation_ID": custom["Local_Cultivation_ID"],
+        "Local_Cultivation_ID": custom.get("Local_Cultivation_ID", ""),
         "CultivationConditionKey": key,
         "CultivationConditionFields": list(fields),
         **_precision_metadata(decimal, significant),
         "CultivationReplicateScope": scope,
         "CultivationExperiment": custom.get("CultivationExperiment", ""),
     }, added_treatments
+
+
+def _well_description(
+    well: Mapping[str, object], metadata: Mapping[str, object] | None = None
+) -> str:
+    source = metadata if metadata is not None else well
+    name = _text(source.get("experiment_name")) or _text(source.get("plate_id"))
+    date_text = _text(source.get("experiment_date"))
+    return (
+        f"Experiment {name!r} ({date_text or 'date unavailable'}), "
+        f"well {_text(well.get('position'))}"
+    )
+
+
+def _repair_action() -> str:
+    return (
+        "In Growth Data Export, enable 'Reassign changed or inconsistent cultivation IDs', "
+        "preview the replacements, then save cultivation IDs. Preview alone changes nothing."
+    )
+
+
+def _identity_error(
+    well: Mapping[str, object],
+    metadata: Mapping[str, object],
+    field: str,
+    saved: object,
+    expected: object,
+    *,
+    reason: str = "Saved cultivation identity has inconsistent component",
+    repairable: bool = True,
+) -> DomainValidationError:
+    action = (
+        _repair_action()
+        if repairable
+        else (
+            "Automatic reassignment cannot safely infer this stored component or rule. "
+            "Check this experiment's cultivation metadata against its last valid export; "
+            "restore the matching saved rules before previewing again."
+        )
+    )
+    return _error(
+        f"{_well_description(well, metadata)}: {reason}. "
+        f"Field {field}: saved {saved!r}; expected {expected!r}. {action}",
+        plate_id=metadata.get("plate_id", ""),
+        well=well.get("position", ""),
+        field=field,
+        saved=saved,
+        expected=expected,
+    )
+
+
+def _review_or_raise(error: DomainValidationError, repairs: list[str] | None) -> None:
+    if repairs is None:
+        raise error
+    repairs.append(str(error))
 
 
 def _assigned_strain(assignment: Mapping[str, object]) -> str:

@@ -808,3 +808,162 @@ def test_saved_registry_descriptions_update_without_reformatting_ids(
         **before_registry,
         "Objective": "Updated objective",
     }
+
+
+def _saved_plate_with_copied_column_identity(
+    repository: SqlPlateReaderRepository,
+) -> tuple[PlateId, str]:
+    plate_id = _import_plate(repository)
+    with repository.transaction():
+        repository.update_well_layout(
+            plate_id,
+            [
+                {
+                    "position": position,
+                    "strain": "MG1655",
+                    "medium": "M9",
+                    "treatment": "drug",
+                    "concentration": 1.0,
+                    "concentration_unit": "uM",
+                    "replicate": 8,
+                    "custom_json": {"well_note": f"keep {position}"},
+                }
+                for position in ("A10", "A11")
+            ],
+        )
+    preview = PreviewGrowthCultivationRegistryService(repository).execute(
+        EDITOR, (plate_id,), SETTINGS
+    )
+    SaveGrowthCultivationRegistryService(repository).execute(EDITOR, preview)
+    copied = _well_custom(repository, plate_id, "A10")
+    with repository.transaction():
+        repository.update_well_layout(
+            plate_id,
+            [{"position": "A11", "custom_json": {**copied, "well_note": "keep A11"}}],
+        )
+    return plate_id, str(copied["Cultivation"])
+
+
+def test_reviewed_duplicate_repair_persists_and_exports_without_changing_raw_or_layout(
+    repository: SqlPlateReaderRepository,
+) -> None:
+    import csv
+    import io
+
+    from plate_reader.application.services.growth_tabular_export import (
+        ExportGrowthTabularData,
+        ExportGrowthTabularDataService,
+    )
+
+    plate_id, duplicate = _saved_plate_with_copied_column_identity(repository)
+    before = repository.load_plate(plate_id)
+    assert before is not None
+    before_counts = _counts(repository)
+    before_events = repository.connection.execute(
+        "SELECT count(*) FROM provenance_events"
+    ).fetchone()[0]
+    previewer = PreviewGrowthCultivationRegistryService(repository)
+    saver = SaveGrowthCultivationRegistryService(repository)
+    with pytest.raises(DomainValidationError):
+        previewer.execute(EDITOR, (plate_id,), SETTINGS)
+    assert repr(repository.load_plate(plate_id)) == repr(before)
+    reviewed = previewer.execute(
+        EDITOR,
+        (plate_id,),
+        RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+    )
+    assert repr(repository.load_plate(plate_id)) == repr(before)
+    assert saver.execute(EDITOR, reviewed) == (plate_id,)
+    after = repository.load_plate(plate_id)
+    assert after is not None
+    assert after.raw_observations == before.raw_observations
+    assert _counts(repository) == before_counts
+    before_by_position = {str(well["position"]): well for well in before.wells}
+    for well in after.wells:
+        old = before_by_position[str(well["position"])]
+        assert {
+            key: value for key, value in well.items() if key not in {"custom_json", "updated_at"}
+        } == {key: value for key, value in old.items() if key not in {"custom_json", "updated_at"}}
+        if well["position"] not in ("A10", "A11"):
+            assert well["custom_json"] == old["custom_json"]
+    for position in ("A10", "A11"):
+        custom = _well_custom(repository, plate_id, position)
+        assert custom["Cultivation"] != duplicate
+        assert duplicate in custom["PreviousCultivationIDs"]
+        assert custom["well_note"] == f"keep {position}"
+        assert custom["LocalReplicate"] == 8
+        assert custom["InternalCultivationID"] == before_by_position[position]["well_id"]
+    assert (
+        _well_custom(repository, plate_id, "A10")["Cultivation"]
+        != (_well_custom(repository, plate_id, "A11")["Cultivation"])
+    )
+    assert saver.execute(EDITOR, previewer.execute(EDITOR, (plate_id,), SETTINGS)) == ()
+    assert (
+        repository.connection.execute("SELECT count(*) FROM provenance_events").fetchone()[0]
+        == before_events + 1
+    )
+    bundle = ExportGrowthTabularDataService(repository).execute(
+        ExportGrowthTabularData(EDITOR, (plate_id,), require_saved_cultivation_ids=True)
+    )
+    metadata = list(csv.DictReader(io.StringIO(bundle.metadata.content.decode())))
+    measurements = list(csv.DictReader(io.StringIO(bundle.measurements.content.decode())))
+    for position in ("A10", "A11"):
+        saved_id = _well_custom(repository, plate_id, position)["Cultivation"]
+        assert next(row for row in metadata if row["Well"] == position)["Cultivation ID"] == (
+            saved_id
+        )
+        assert any(row["Cultivation ID"] == saved_id for row in measurements)
+    assert repr(repository.load_plate(plate_id)) == repr(after)
+
+
+def test_reviewed_repair_rejects_stale_preview_without_partial_changes(
+    repository: SqlPlateReaderRepository,
+) -> None:
+    plate_id, _duplicate = _saved_plate_with_copied_column_identity(repository)
+    preview = PreviewGrowthCultivationRegistryService(repository).execute(
+        EDITOR,
+        (plate_id,),
+        RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+    )
+    with repository.transaction():
+        repository.update_well_layout(plate_id, [{"position": "A11", "medium": "LB"}])
+    before = repr(repository.load_plate(plate_id))
+    before_events = repository.connection.execute(
+        "SELECT count(*) FROM provenance_events"
+    ).fetchone()[0]
+    with pytest.raises(StaleGrowthCultivationRegistryError):
+        SaveGrowthCultivationRegistryService(repository).execute(EDITOR, preview)
+    assert repr(repository.load_plate(plate_id)) == before
+    assert (
+        repository.connection.execute("SELECT count(*) FROM provenance_events").fetchone()[0]
+        == before_events
+    )
+
+
+def test_reviewed_repair_mid_save_failure_rolls_back_all_well_metadata(
+    repository: SqlPlateReaderRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plate_id, _duplicate = _saved_plate_with_copied_column_identity(repository)
+    preview = PreviewGrowthCultivationRegistryService(repository).execute(
+        EDITOR,
+        (plate_id,),
+        RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+    )
+    before = repr(repository.load_plate(plate_id))
+    before_events = repository.connection.execute(
+        "SELECT count(*) FROM provenance_events"
+    ).fetchone()[0]
+    original_update = repository.update_well_layout
+
+    def update_then_fail(*args: object, **kwargs: object) -> None:
+        original_update(*args, **kwargs)  # type: ignore[arg-type]
+        raise RuntimeError("failure after repaired wells were written")
+
+    monkeypatch.setattr(repository, "update_well_layout", update_then_fail)
+    with pytest.raises(RuntimeError, match="after repaired wells"):
+        SaveGrowthCultivationRegistryService(repository).execute(EDITOR, preview)
+    assert repr(repository.load_plate(plate_id)) == before
+    assert (
+        repository.connection.execute("SELECT count(*) FROM provenance_events").fetchone()[0]
+        == before_events
+    )

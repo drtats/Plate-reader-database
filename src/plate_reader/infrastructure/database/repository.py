@@ -1201,6 +1201,7 @@ class SqlPlateReaderRepository:
         return _all_dicts(
             self.connection.execute(
                 "SELECT p.plate_id, p.created_at, p.deleted_at, e.experiment_date, "
+                "e.name AS experiment_name, "
                 "p.temperature, p.temperature_unit, p.custom_json AS plate_custom_json, "
                 "e.custom_json AS experiment_custom_json, w.well_id, w.position, "
                 "w.row_index, w.column_index, w.is_blank, w.display_name, w.custom_json, "

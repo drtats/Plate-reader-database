@@ -240,8 +240,21 @@ than silently changing an assigned ID. Correct the metadata discrepancy before
 exporting; ordinary local replicate-label edits do not change the cultivation ID.
 For a previously saved single-treatment group, preview and save to include a newly
 recognized drug. If wells split into different dose groups, choose **Reassign
-condition IDs when groups change**, preview the proposed IDs, and save after review.
+changed or inconsistent cultivation IDs**, preview the proposed IDs, and save after review.
 Full metadata includes previous IDs in the original well JSON.
+
+If preview reports an inconsistent saved component or duplicate ID, the error
+identifies the experiment, well and conflicting values. First confirm the current
+Layout strain and conditions are correct. In Growth Data Export, select the
+affected experiment(s), enable **Reassign changed or inconsistent cultivation IDs**,
+and press **Preview cultivation IDs**. Review the repair warnings and the
+**Previous saved ID** and **Cultivation ID** columns, then press **Save IDs and
+prepare export**. Preview alone does not write anything. Repair preserves the
+experiment number, raw measurements, original replicate labels and unrelated
+metadata; changed IDs are retained in history. All wells sharing a duplicate ID
+receive replacements, so select every affected experiment if an ID spans runs.
+Malformed primary numbering or conflicting saved experiment rules cannot be
+resolved automatically and remain blocked with a diagnostic.
 
 The **Legacy export patterns** option retains older export-only naming controls.
 Persistent plate/condition IDs remain authoritative even there. The workspace's legacy

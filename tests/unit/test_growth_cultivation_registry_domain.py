@@ -519,8 +519,17 @@ def test_previously_unrecognized_drug_requires_review_to_change_saved_groups() -
         == reviewed.assignments[1]["Cultivation"]
     )
     rows[1]["medium"] = "changed medium"
-    with pytest.raises(DomainValidationError, match="fingerprint changed"):
-        plan_plate_condition_cultivations(rows, ("p1",), settings=settings)
+    with pytest.raises(DomainValidationError, match="fingerprint"):
+        _plan(rows, "p1")
+    before = deepcopy(rows)
+    (corrected,) = plan_plate_condition_cultivations(rows, ("p1",), settings=settings)
+    assert rows == before
+    assert (
+        corrected.assignments[1]["CultivationConditionKey"]
+        != (reviewed.assignments[1]["CultivationConditionKey"])
+    )
+    _persist(rows, (corrected,))
+    saved_plate_condition_identity(rows[1], rows[1])
 
 
 @pytest.mark.parametrize("dose_header", ["Concentration 2", "conc_2"])
@@ -541,3 +550,167 @@ def test_partial_legacy_second_drug_fingerprint_can_gain_a_previously_missing_do
         row["custom_json"] = json.dumps({**stored, **changed})
         with pytest.raises(DomainValidationError, match="fingerprint changed"):
             _plan([row], "p1")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "InternalCultivationID",
+        "TechnicalReplicate",
+        "CultivationRun",
+        "Cultivation",
+        "Local_Cultivation_ID",
+    ],
+)
+def test_inconsistent_saved_component_requires_explicit_reviewed_repair(field: str) -> None:
+    rows = [_row("p1", "A10"), _row("p1", "A11")]
+    (original,) = _plan(rows, "p1")
+    _persist(rows, (original,))
+    custom = json.loads(str(rows[0]["custom_json"]))
+    custom[field] = "incorrect saved component"
+    rows[0]["custom_json"] = json.dumps(custom)
+    before = deepcopy(rows)
+    with pytest.raises(DomainValidationError) as caught:
+        _plan(rows, "p1")
+    message = str(caught.value)
+    assert "01" in message and "A10" in message and field in message
+    assert "incorrect saved component" in message
+    assert "expected" in message.lower()
+    assert "reassign" in message.lower()
+    (repaired,) = plan_plate_condition_cultivations(
+        rows, ("p1",), settings=RegistrySettings("ST", "MP96A", reassign_changed_conditions=True)
+    )
+    assert rows == before
+    assert repaired.plate_number == original.plate_number
+    assert repaired.assignments[1]["Cultivation"] == original.assignments[1]["Cultivation"]
+    assert repaired.assignments[0]["InternalCultivationID"] == rows[0]["well_id"]
+    if field == "Cultivation":
+        assert repaired.assignments[0]["PreviousCultivationIDs"] == ["incorrect saved component"]
+    _persist(rows, (repaired,))
+    for row in rows:
+        saved_plate_condition_identity(row, row)
+    assert _plan(rows, "p1")[0].assignments == repaired.assignments
+
+
+@pytest.mark.parametrize("value", [123, {"bad": "value"}, ["invalid", "identity"]])
+def test_reviewed_repair_rejects_nontext_cultivation_without_invalid_history(value: object) -> None:
+    rows = [_row("p1", "A10")]
+    _persist(rows, _plan(rows, "p1"))
+    custom = json.loads(str(rows[0]["custom_json"]))
+    rows[0]["custom_json"] = json.dumps({**custom, "Cultivation": value})
+    before = deepcopy(rows)
+    with pytest.raises(DomainValidationError) as caught:
+        plan_plate_condition_cultivations(
+            rows,
+            ("p1",),
+            settings=RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+        )
+    message = str(caught.value)
+    assert "Cultivation" in message and "A10" in message
+    assert repr(value) in message
+    assert "expected" in message.lower() and "text" in message.lower()
+    assert rows == before
+
+
+def test_reviewed_repair_retires_duplicate_column_ten_and_eleven_ids_for_both_owners() -> None:
+    rows = [_row("p1", f"A{column}") for column in (9, 10, 11, 12)]
+    (original,) = _plan(rows, "p1")
+    _persist(rows, (original,))
+    duplicate = str(original.assignments[1]["Cultivation"])
+    # A copied identity includes incorrect redundant internal/local components too.
+    rows[2]["custom_json"] = rows[1]["custom_json"]
+    before = deepcopy(rows)
+    with pytest.raises(DomainValidationError):
+        _plan(rows, "p1")
+    (repaired,) = plan_plate_condition_cultivations(
+        rows, ("p1",), settings=RegistrySettings("ST", "MP96A", reassign_changed_conditions=True)
+    )
+    assert rows == before
+    assert len({item["Cultivation"] for item in repaired.assignments}) == 4
+    assert duplicate not in {item["Cultivation"] for item in repaired.assignments}
+    for index in (1, 2):
+        assert duplicate in repaired.assignments[index]["PreviousCultivationIDs"]
+        assert repaired.assignments[index]["InternalCultivationID"] == rows[index]["well_id"]
+    for index in (0, 3):
+        assert (
+            repaired.assignments[index]["Cultivation"] == original.assignments[index]["Cultivation"]
+        )
+    _persist(rows, (repaired,))
+    assert _plan(rows, "p1")[0].assignments == repaired.assignments
+    for row in rows:
+        saved_plate_condition_identity(row, row)
+
+
+@pytest.mark.parametrize("field", ["CultivationPlateNumber", "CultivationConditionNumber"])
+def test_reviewed_repair_does_not_guess_malformed_primary_numbers(field: str) -> None:
+    rows = [_row("p1", "A10")]
+    _persist(rows, _plan(rows, "p1"))
+    custom = json.loads(str(rows[0]["custom_json"]))
+    custom[field] = "unknown"
+    rows[0]["custom_json"] = json.dumps(custom)
+    before = deepcopy(rows)
+    with pytest.raises(DomainValidationError):
+        plan_plate_condition_cultivations(
+            rows,
+            ("p1",),
+            settings=RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+        )
+    assert rows == before
+
+
+def test_reviewed_repair_does_not_ignore_unselected_plate_corruption() -> None:
+    rows = [_row("p1", "A1"), _row("p2", "A10")]
+    _persist(rows, _plan(rows, "p1", "p2"))
+    custom = json.loads(str(rows[1]["custom_json"]))
+    rows[1]["custom_json"] = json.dumps({**custom, "TechnicalReplicate": "wrong"})
+    with pytest.raises(DomainValidationError):
+        plan_plate_condition_cultivations(
+            rows,
+            ("p1",),
+            settings=RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("CultivationPlateNumber", "02"),
+        ("Team_Code", "NEW"),
+        ("CultivationConditionFields", ["oxygen"]),
+        ("CultivationConcentrationDecimalPlaces", 3),
+    ],
+)
+def test_reviewed_repair_preserves_shared_plate_number_and_matching_rules(
+    field: str, value: object
+) -> None:
+    rows = [_row("p1", "A10")]
+    _persist(rows, _plan(rows, "p1"))
+    custom = json.loads(str(rows[0]["custom_json"]))
+    rows[0]["custom_json"] = json.dumps({**custom, field: value})
+    before = deepcopy(rows)
+    with pytest.raises(DomainValidationError):
+        plan_plate_condition_cultivations(
+            rows,
+            ("p1",),
+            settings=RegistrySettings("ST", "MP96A", reassign_changed_conditions=True),
+        )
+    assert rows == before
+
+
+def test_duplicate_ids_across_plates_require_every_owner_selected_for_repair() -> None:
+    rows = [_row("p1", "A10"), _row("p2", "A11")]
+    _persist(rows, _plan(rows, "p1", "p2"))
+    duplicate = json.loads(str(rows[0]["custom_json"]))["Cultivation"]
+    custom = json.loads(str(rows[1]["custom_json"]))
+    rows[1]["custom_json"] = json.dumps({**custom, "Cultivation": duplicate})
+    settings = RegistrySettings("ST", "MP96A", reassign_changed_conditions=True)
+    with pytest.raises(DomainValidationError):
+        plan_plate_condition_cultivations(rows, ("p2",), settings=settings)
+    repaired = plan_plate_condition_cultivations(rows, ("p1", "p2"), settings=settings)
+    assert [plan.plate_number for plan in repaired] == ["01", "02"]
+    assert duplicate not in {plan.assignments[0]["Cultivation"] for plan in repaired}
+    assert all(duplicate in plan.assignments[0]["PreviousCultivationIDs"] for plan in repaired)
+    _persist(rows, repaired)
+    assert [plan.assignments for plan in _plan(rows, "p1", "p2")] == [
+        plan.assignments for plan in repaired
+    ]

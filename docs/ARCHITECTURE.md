@@ -262,6 +262,14 @@ and checks preview versions and library reservations in one transaction. It upda
 only metadata, with provenance, preserving old IDs as history. Assigned numbers are
 stable; deleted plates retain reservations. Raw observations and original Layout
 replicate labels are unchanged. There is no schema migration or rerun write.
+Explicit reviewed reassignment also repairs inconsistent redundant well-ID fields,
+duplicate IDs/replicates and changed condition fingerprints (ADR 0047). Current
+external IDs reserve every owner, rather than a single overwritten owner. An
+ambiguous duplicate is retired for all owners; repairs require all affected
+experiments to be selected. Experiment numbers and shared matching rules remain
+protected. Diagnostics include experiment/well, field, saved and expected values,
+and the next action. Preview still performs no writes; save recomputes and
+validates the entire library under the existing transaction lock.
 
 The default saved-ID export requires committed per-well assignments; previewing alone
 cannot produce a registry download with missing assignments. An explicit combined UI
