@@ -280,6 +280,12 @@ BiologicalReplicateGroup identifies the plate/condition cultivation group.
 
 Older saved-ID and export-only pattern paths remain available for compatibility
 (ADRs 0034, 0036, 0039–0042). They cannot regenerate persistent plate/condition IDs.
+The workspace cultivation editor recognizes saved registry markers and the
+`{plate}`/`{condition}` pattern before showing generation controls. For these runs
+it displays saved IDs and edits descriptive fields through the metadata-only patch
+service, preserving identity fields and matching rules. ID changes remain in
+Growth Data Export. Legacy preview and save also reject registry regeneration with
+an explicit explanation; invalid custom patterns identify their exact token.
 The Library's bulk cultivation metadata editor (ADR 0035) continues to merge shared
 descriptions without regenerating saved well identities. Explicit identity or
 matching-rule inconsistencies are surfaced rather than silently rewritten.

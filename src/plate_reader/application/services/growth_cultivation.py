@@ -26,6 +26,7 @@ from plate_reader.domain.growth.cultivation import (
     normalize_cultivation_experiment_code,
     normalize_cultivation_strain,
 )
+from plate_reader.domain.growth.cultivation_registry import PLATE_CONDITION_PATTERN, SCHEME
 
 _CONDITION_WELL_KEYS = (
     "LocalReplicate",
@@ -181,6 +182,31 @@ def json_object(value: object) -> dict[str, object]:
     return normalized
 
 
+def has_persistent_cultivation_ids(snapshot: PlateSnapshot) -> bool:
+    """Recognize registry assignments even when only per-well markers survived import."""
+    shared = json_object(
+        json_object(snapshot.metadata.get("plate_custom_json") or {}).get(
+            "cultivation_registry", {}
+        )
+    )
+    sources = (shared, *(json_object(well.get("custom_json") or {}) for well in snapshot.wells))
+    return any(
+        source.get("scheme") == SCHEME
+        or source.get("CultivationNumberingScheme") == SCHEME
+        or source.get("CultivationIDPattern") == PLATE_CONDITION_PATTERN
+        for source in sources
+    )
+
+
+def _persistent_editor_error() -> DomainValidationError:
+    return _domain_error(
+        "This experiment uses saved experiment/condition cultivation IDs with {plate} and "
+        "{condition}. The legacy pattern editor cannot regenerate them. Existing IDs are "
+        "unchanged. Edit descriptions without regenerating IDs, or manage IDs in "
+        "Growth Data Export."
+    )
+
+
 def preview_cultivations(
     snapshot: PlateSnapshot,
     registry: Mapping[str, object],
@@ -188,6 +214,8 @@ def preview_cultivations(
 ) -> tuple[dict[str, object], ...]:
     """Generate cultivation records using only the snapshot's saved well state."""
 
+    if assignments and has_persistent_cultivation_ids(snapshot):
+        raise _persistent_editor_error()
     registry_json = json_object(registry)
     _validate_registry(registry_json)
     _normalize_registry_experiment_code(registry_json)
@@ -324,22 +352,8 @@ class SaveGrowthCultivationsService:
         assignments: Sequence[CultivationAssignment],
     ) -> None:
         snapshot = _growth_snapshot(self.repository, plate_id)
-        plate_registry = json_object(
-            json_object(snapshot.metadata.get("plate_custom_json") or {}).get(
-                "cultivation_registry", {}
-            )
-        )
-        if plate_registry.get(
-            "CultivationNumberingScheme", plate_registry.get("scheme")
-        ) == "plate_condition_v1" or any(
-            json_object(well.get("custom_json") or {}).get("CultivationNumberingScheme")
-            == "plate_condition_v1"
-            for well in snapshot.wells
-        ):
-            raise _domain_error(
-                "This run has persistent plate/condition IDs. Manage its cultivation IDs "
-                "in Growth Data Export; the legacy generator cannot overwrite them."
-            )
+        if has_persistent_cultivation_ids(snapshot):
+            raise _persistent_editor_error()
         registry_json = json_object(registry)
         _validate_registry(registry_json)
         _normalize_registry_experiment_code(registry_json)

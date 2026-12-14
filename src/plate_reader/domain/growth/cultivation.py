@@ -85,7 +85,21 @@ def format_cultivation_id(
         if field is not None and (
             field not in _PATTERN_FIELDS or format_spec or conversion is not None
         ):
-            raise _validation_error("pattern", "contains an unsupported placeholder")
+            token = (
+                "{"
+                + field
+                + ("!" + conversion if conversion else "")
+                + (":" + format_spec if format_spec else "")
+                + "}"
+            )
+            guidance = (
+                "This token belongs to saved experiment/condition IDs. Manage those IDs in "
+                "Growth Data Export; do not regenerate them with the legacy pattern editor"
+                if field in {"plate", "condition"}
+                else "Supported placeholders: "
+                + ", ".join("{" + name + "}" for name in sorted(_PATTERN_FIELDS))
+            )
+            raise _validation_error("pattern", f"cannot use placeholder {token!r}. {guidance}")
 
     experiment_code = normalize_cultivation_experiment_code(pattern, experiment_code)
     values: dict[str, str] = {}

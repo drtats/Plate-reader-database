@@ -776,3 +776,35 @@ def test_save_reuses_one_projection_read_set_and_rechecks_permission(
     assert SaveGrowthCultivationRegistryService(repository).execute(EDITOR, preview) == (plate_id,)
     assert counts == {"metadata": 1, "wells": 1, "user": 2}
     assert _well_custom(repository, plate_id, "A1")["Cultivation"]
+
+
+def test_saved_registry_descriptions_update_without_reformatting_ids(
+    repository: SqlPlateReaderRepository,
+) -> None:
+    from plate_reader.application.services.growth_cultivation_bulk import (
+        GrowthCultivationTarget,
+        UpdateBulkGrowthCultivationMetadataService,
+    )
+
+    plate_id = _import_plate(repository)
+    preview = PreviewGrowthCultivationRegistryService(repository).execute(
+        EDITOR, (plate_id,), SETTINGS
+    )
+    SaveGrowthCultivationRegistryService(repository).execute(EDITOR, preview)
+    before = repository.load_plate(plate_id)
+    assert before is not None
+    before_registry = json.loads(before.metadata["plate_custom_json"])["cultivation_registry"]
+    UpdateBulkGrowthCultivationMetadataService(repository).execute(
+        EDITOR,
+        (GrowthCultivationTarget(plate_id, str(before.metadata["updated_at"])),),
+        {"Objective": "Updated objective"},
+        fill_missing_only=False,
+    )
+    after = repository.load_plate(plate_id)
+    assert after is not None
+    assert after.wells == before.wells
+    assert after.raw_observations == before.raw_observations
+    assert json.loads(after.metadata["plate_custom_json"])["cultivation_registry"] == {
+        **before_registry,
+        "Objective": "Updated objective",
+    }

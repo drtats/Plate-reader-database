@@ -506,3 +506,24 @@ def test_normalized_strain_collision_remains_an_error() -> None:
             {"Team_Code": "ST", "CultivationSystemCode": "MP96A"},
             (CultivationAssignment("A1", "1"), CultivationAssignment("A2", "1")),
         )
+
+
+@pytest.mark.parametrize("field", ["plate", "condition", "typo"])
+def test_unsupported_pattern_names_token_and_remedy(field: str) -> None:
+    with pytest.raises(DomainValidationError) as error:
+        _format("{team}-{" + field + "}-R{replicate}")
+    assert "{" + field + "}" in str(error.value)
+    assert ("Growth Data Export" if field != "typo" else "Supported placeholders") in str(
+        error.value
+    )
+
+
+def test_legacy_preview_recognizes_saved_registry_pattern_before_formatting() -> None:
+    source = snapshot()
+    source.wells[0]["custom_json"] = {
+        "CultivationNumberingScheme": "plate_condition_v1",
+        "Cultivation": "ST-EXP-J3-MP96A0101R2",
+    }
+    with pytest.raises(DomainValidationError, match="Existing IDs are unchanged"):
+        preview_cultivations(source, {"Team_Code": "ST"}, (CultivationAssignment("A1", "1"),))
+    assert source.wells[0]["custom_json"]["Cultivation"] == "ST-EXP-J3-MP96A0101R2"

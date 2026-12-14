@@ -523,7 +523,7 @@ def test_persistent_plate_condition_ids_join_every_observation_and_survive_legac
     assert repr(tuple(repository.load_plate(pid) for pid in plate_ids)) == before
     snapshot = snapshots[0]
     assert snapshot is not None
-    with pytest.raises(DomainValidationError, match="persistent plate/condition"):
+    with pytest.raises(DomainValidationError, match="Growth Data Export"):
         SaveGrowthCultivationsService(repository).execute(
             ACTOR,
             plate_ids[0],
@@ -569,7 +569,7 @@ def test_internal_only_registry_keeps_plate_reservation_and_rejects_self_referen
     snapshot = repository.load_plate(result.plate_id)
     assert snapshot is not None
     before = repr(snapshot)
-    with pytest.raises(DomainValidationError, match="persistent plate/condition"):
+    with pytest.raises(DomainValidationError, match="Growth Data Export"):
         SaveGrowthCultivationsService(repository).execute(
             ACTOR,
             result.plate_id,

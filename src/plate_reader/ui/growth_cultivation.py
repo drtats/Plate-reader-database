@@ -5,14 +5,19 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from plate_reader.application.contracts import PlateId
+from plate_reader.application.contracts import PlateId, Role
 from plate_reader.application.services.growth_cultivation import (
     CultivationAssignment,
     SaveGrowthCultivationsService,
+    has_persistent_cultivation_ids,
     json_object,
     prepare_condition_replicate_assignments,
     preview_cultivations,
     suggested_cultivation_experiment_code,
+)
+from plate_reader.application.services.growth_cultivation_bulk import (
+    GrowthCultivationTarget,
+    UpdateBulkGrowthCultivationMetadataService,
 )
 from plate_reader.application.services.growth_workflow import GrowthRunView
 from plate_reader.domain.growth.cultivation import (
@@ -44,6 +49,8 @@ def render_growth_cultivations(context: AppContext, plate_id: PlateId, view: Gro
     """Apply a chosen naming pattern to each selected well on explicit save."""
 
     with st.expander("Cultivation metadata and ID pattern", expanded=False):
+        if has_persistent_cultivation_ids(view.snapshot):
+            return _render_saved_cultivation_metadata(context, plate_id, view)
         st.markdown(
             "**Each well has its own cultivation ID.** A run may contain multiple strains, "
             "conditions and replicates. The required **R** suffix can use a cultivation "
@@ -214,4 +221,73 @@ def render_growth_cultivations(context: AppContext, plate_id: PlateId, view: Gro
                     return True
             except Exception as error:
                 st.error(f"Unable to prepare or save cultivation metadata: {error}")
+    return False
+
+
+def _render_saved_cultivation_metadata(
+    context: AppContext, plate_id: PlateId, view: GrowthRunView
+) -> bool:
+    """Edit descriptions through the metadata-only service; never reformat saved IDs."""
+    snapshot = view.snapshot
+    shared = json_object(
+        json_object(snapshot.metadata.get("plate_custom_json") or {}).get(
+            "cultivation_registry", {}
+        )
+    )
+    version = str(snapshot.metadata.get("updated_at", ""))
+    st.info(
+        "This experiment already uses saved experiment/condition cultivation IDs. "
+        "You can edit descriptions here without regenerating IDs. To assign or change "
+        "IDs, use Growth Data Export → Preview cultivation IDs."
+    )
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "Well": str(well["position"]),
+                    "Strain": str(well.get("strain") or ""),
+                    "Saved cultivation ID": str(
+                        json_object(well.get("custom_json") or {}).get("Cultivation") or ""
+                    ),
+                }
+                for well in snapshot.wells
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    locked = {"CultivationReplicateScope", "CultivationConditionFields", "CultivationExperiment"}
+    descriptions = tuple(
+        (field, label) for field, label in CULTIVATION_DESCRIPTION_FIELDS if field not in locked
+    )
+    with st.form(f"saved-cultivation-descriptions-{plate_id}-{version}"):
+        values = {
+            field: st.text_input(label, value=str(shared.get(field) or ""))
+            for field, label in descriptions
+        }
+        save = st.form_submit_button(
+            "Save cultivation descriptions",
+            disabled=context.actor.role not in {Role.EDITOR, Role.ADMIN},
+        )
+    if save:
+        changes = {
+            field: value for field, value in values.items() if value != str(shared.get(field) or "")
+        }
+        if not changes:
+            st.info("No cultivation descriptions changed.")
+            return False
+        try:
+            UpdateBulkGrowthCultivationMetadataService(context.repository).execute(
+                context.actor,
+                (GrowthCultivationTarget(plate_id, version),),
+                changes,
+                fill_missing_only=False,
+            )
+        except Exception as error:
+            st.error(
+                f"Unable to save cultivation descriptions; existing IDs are unchanged: {error}"
+            )
+        else:
+            st.success("Cultivation descriptions saved. Existing cultivation IDs are unchanged.")
+            return True
     return False

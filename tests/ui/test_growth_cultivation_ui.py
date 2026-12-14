@@ -1,5 +1,6 @@
 """Cultivation controls preview without writes, then save explicitly."""
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 
@@ -173,7 +174,7 @@ snapshot = PlateSnapshot(PlateId("p"), {
     "plate_custom_json": {"cultivation_registry": st.session_state.get("initial_registry", {})},
     "updated_at": "v1"
 }, ({"well_id": "w1", "position": "A1", "strain": "MG1655", "replicate": 1,
-     "custom_json": "{}", "medium": "MOPS"},
+     "custom_json": st.session_state.get("well_registry", {}), "medium": "MOPS"},
     {"well_id": "w2", "position": "A2", "strain": "MG1655", "replicate": 2,
      "custom_json": "{}", "medium": "MOPS"},
     {"well_id": "w3", "position": "B1", "strain": "11_J3", "replicate": 1,
@@ -188,6 +189,16 @@ class SaveService:
         assert version == "v1"
         return snapshot
 ui.SaveGrowthCultivationsService = SaveService
+class DescriptionService:
+    def __init__(self, repository): pass
+    def execute(self, actor, targets, changes, *, fill_missing_only):
+        assert not fill_missing_only
+        assert len(targets) == 1 and targets[0].expected_updated_at == "v1"
+        if st.session_state.get("fail_descriptions"):
+            raise ValueError("metadata changed since it was loaded")
+        st.session_state["description_patch"] = changes
+        return (targets[0].plate_id,)
+ui.UpdateBulkGrowthCultivationMetadataService = DescriptionService
 class Repository:
     def growth_cultivation_wells(self):
         rows = tuple({
@@ -220,3 +231,41 @@ finally:
 """,
         default_timeout=30,
     )
+
+
+@pytest.mark.parametrize("marker", ["plate", "well", "pattern"])
+def test_saved_registry_ids_show_descriptions_without_legacy_generation(marker: str) -> None:
+    app = _app()
+    old_id = "ST-EXP-MG1655-MP96A0101R1"
+    app.session_state["well_registry"] = {"Cultivation": old_id}
+    if marker == "plate":
+        app.session_state["initial_registry"] = {"scheme": "plate_condition_v1"}
+    elif marker == "well":
+        app.session_state["well_registry"] = {
+            "Cultivation": old_id,
+            "CultivationNumberingScheme": "plate_condition_v1",
+        }
+    else:
+        app.session_state["initial_registry"] = {
+            "CultivationIDPattern": "{team}-EXP-{strain}-{system}{plate}{condition}R{replicate}"
+        }
+    app.run()
+    assert not app.error and not app.exception
+    assert not app.selectbox and not app.get("data_editor")
+    assert app.dataframe[0].value.iloc[0]["Saved cultivation ID"] == old_id
+    assert any("Growth Data Export" in item.value for item in app.info)
+    assert "number_queries" not in app.session_state
+    assert "saved_registry" not in app.session_state
+    button = next(b for b in app.button if b.label == "Save cultivation descriptions")
+    button.click().run()
+    assert "description_patch" not in app.session_state
+    next(w for w in app.text_input if w.label == "Objective").set_value("Updated objective")
+    next(b for b in app.button if b.label == "Save cultivation descriptions").click().run()
+    assert not app.error and not app.exception
+    assert app.session_state["description_patch"] == {"Objective": "Updated objective"}
+    assert "saved_registry" not in app.session_state
+    assert app.dataframe[0].value.iloc[0]["Saved cultivation ID"] == old_id
+    app.session_state["fail_descriptions"] = True
+    next(w for w in app.text_input if w.label == "Objective").set_value("Another objective")
+    next(b for b in app.button if b.label == "Save cultivation descriptions").click().run()
+    assert "existing IDs are unchanged" in app.error[0].value
